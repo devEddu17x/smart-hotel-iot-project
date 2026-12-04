@@ -1,0 +1,13 @@
+[Unit]
+Description=Smart Hotel KVS camera stream
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=alba_rasp
+ExecStart=/home/alba_rasp/stream-kvs.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

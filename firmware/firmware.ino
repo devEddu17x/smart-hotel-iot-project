@@ -61,6 +61,11 @@
 #include <ESP32Servo.h>
 #include <WiFi.h>
 #include <WebServer.h>
+// AWS IoT (code in aws_iot.ino). Included here too so the prototypes Arduino
+// generates for that tab compile.
+#include <WiFiClientSecure.h>
+#include <PubSubClient.h>
+#include <ArduinoJson.h>
 
 // ============================================================================
 // 1. CONFIGURACIÓN GENERAL Y TIEMPOS (VARIABLES CONFIGURABLES)
@@ -255,6 +260,9 @@ void inicializarServo();
 void inicializarStepper();
 void inicializarWiFi();
 void configurarServidorWeb();
+void inicializarAWS();
+void actualizarAWS(unsigned long ahora);
+void awsEventoRFID(const String &uid, int idxResidente, bool permitido);
 
 void actualizarSensorPuerta(unsigned long ahora);
 void actualizarRFID(unsigned long ahora);
@@ -312,6 +320,7 @@ void setup()
   inicializarStepper();
   inicializarWiFi();
   configurarServidorWeb();
+  inicializarAWS();
 
   dispararBuzzer(BUZ_APROBATORIO);
   Serial.println(F("[SISTEMA] Inicializado correctamente en ESTADO_CERRADO."));
@@ -333,6 +342,7 @@ void loop()
   actualizarStepper(ahoraMicros, ahoraMillis);
   refrescarPantallaLCD();
   server.handleClient();
+  actualizarAWS(ahoraMillis);
 }
 
 // ============================================================================
@@ -499,6 +509,9 @@ void actualizarRFID(unsigned long ahora)
 
     // 2. Abrir la puerta con el SERVOMOTOR (90°) por 3 segundos
     abrirPuertaServo();
+
+    // 3. Reportar acceso a AWS IoT (si hay conexión)
+    awsEventoRFID(uidStr, idx, true);
   }
   else
   {
@@ -512,6 +525,9 @@ void actualizarRFID(unsigned long ahora)
 
     // Tono de error en buzzer pasivo
     dispararBuzzer(BUZ_DESAPROBATORIO);
+
+    // Reportar intento denegado a AWS IoT (si hay conexión)
+    awsEventoRFID(uidStr, -1, false);
   }
 
   rfid.PICC_HaltA();
