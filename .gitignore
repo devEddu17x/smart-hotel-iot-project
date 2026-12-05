@@ -337,3 +337,6 @@ __marimo__/
 .streamlit/secrets.toml
 
 .aws-sam/
+# Device certificates and private keys
+device-secrets-*/
+secrets.h
