@@ -53,6 +53,29 @@ Resources:
               - !Sub 'arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/building/${Environment}/commands/*'
               - !Sub 'arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/$aws/things/smart-hotel-esp32-${Environment}/shadow/*'
 
+  # Attached at runtime to each authenticated Cognito identity (Web/Android/desktop clients)
+  # by the IotAttachFunction in the API stack. Read-only: clients never publish over MQTT,
+  # commands go through the HTTP API.
+  MobileIoTPolicy:
+    Type: AWS::IoT::Policy
+    Properties:
+      PolicyName: !Sub 'smart-hotel-mobile-policy-${Environment}'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - iot:Connect
+            Resource: !Sub 'arn:aws:iot:${AWS::Region}:${AWS::AccountId}:client/*'
+          - Effect: Allow
+            Action:
+              - iot:Subscribe
+            Resource: !Sub 'arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/building/${Environment}/*'
+          - Effect: Allow
+            Action:
+              - iot:Receive
+            Resource: !Sub 'arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/building/${Environment}/*'
+
   IoTRuleDynamoDBRole:
     Type: AWS::IAM::Role
     Properties:
@@ -153,6 +176,9 @@ Outputs:
   IoTPolicyName:
     Description: AWS IoT Policy name for the ESP32 controller
     Value: !Ref Esp32IoTPolicy
+  MobileIoTPolicyName:
+    Description: AWS IoT Policy name attached to authenticated Cognito identities
+    Value: !Ref MobileIoTPolicy
   RaspberryPiThingName:
     Description: AWS IoT Thing name for the Raspberry Pi camera
     Value: !Ref RaspberryPiThing

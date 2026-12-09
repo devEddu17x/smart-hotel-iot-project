@@ -34,6 +34,12 @@ Parameters:
   SnapshotsBucketName:
     Type: String
     Description: S3 bucket name for ESP32-CAM snapshots
+  IdentityPoolId:
+    Type: String
+    Description: Cognito Identity Pool ID used by clients for MQTT over WSS
+  MobileIoTPolicyName:
+    Type: String
+    Description: AWS IoT Policy name attached to authenticated Cognito identities
   DeviceApiKey:
     Type: String
     NoEcho: true
@@ -82,9 +88,12 @@ Resources:
           ENVIRONMENT: !Ref Environment
           THING_NAME: !Ref ThingName
           EVENTS_TABLE_NAME: !Ref EventsTableName
+          USERS_TABLE_NAME: !Ref UsersTableName
       Policies:
         - DynamoDBWritePolicy:
             TableName: !Ref EventsTableName
+        - DynamoDBReadPolicy:
+            TableName: !Ref UsersTableName
         - Statement:
             - Effect: Allow
               Action:
@@ -212,6 +221,20 @@ Resources:
             ApiId: !Ref SmartHotelHttpApi
             Path: /me
             Method: PUT
+        AssignDepartment:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SmartHotelHttpApi
+            Path: /me/department
+            Method: POST
+        ListDepartments:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SmartHotelHttpApi
+            Path: /departments
+            Method: GET
+            Auth:
+              Authorizer: NONE
         ListRfidCards:
           Type: HttpApi
           Properties:
@@ -236,6 +259,37 @@ Resources:
             ApiId: !Ref SmartHotelHttpApi
             Path: /events
             Method: GET
+      Tags:
+        Environment: !Ref Environment
+        Project: smart-hotel-iot
+
+  IotAttachFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'smart-hotel-iot-attach-${Environment}'
+      Runtime: python3.12
+      Handler: handler.handler
+      CodeUri: ../src/lambdas/iot_attach/
+      Timeout: 10
+      MemorySize: 128
+      Environment:
+        Variables:
+          IDENTITY_POOL_ID: !Ref IdentityPoolId
+          USER_POOL_PROVIDER: !Sub 'cognito-idp.${AWS::Region}.amazonaws.com/${UserPoolId}'
+          MOBILE_IOT_POLICY_NAME: !Ref MobileIoTPolicyName
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - iot:AttachPolicy
+              Resource: '*'
+      Events:
+        AttachPolicy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SmartHotelHttpApi
+            Path: /iot/attach-policy
+            Method: POST
       Tags:
         Environment: !Ref Environment
         Project: smart-hotel-iot
