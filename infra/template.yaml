@@ -50,6 +50,8 @@ Resources:
         Environment: !Ref Environment
         UserPoolId: !GetAtt AuthStack.Outputs.UserPoolId
         UserPoolClientId: !GetAtt AuthStack.Outputs.UserPoolClientId
+        IdentityPoolId: !GetAtt AuthStack.Outputs.IdentityPoolId
+        MobileIoTPolicyName: !GetAtt IoTStack.Outputs.MobileIoTPolicyName
         ThingName: !GetAtt IoTStack.Outputs.ThingName
         EventsTableName: !GetAtt DataStack.Outputs.EventsTableName
         RfidCardsTableName: !GetAtt DataStack.Outputs.RfidCardsTableName

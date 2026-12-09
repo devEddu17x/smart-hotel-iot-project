@@ -8,6 +8,7 @@ from botocore.exceptions import ClientError
 iot_data = boto3.client("iot-data")
 dynamodb = boto3.resource("dynamodb")
 events_table = dynamodb.Table(os.environ["EVENTS_TABLE_NAME"])
+users_table = dynamodb.Table(os.environ["USERS_TABLE_NAME"])
 
 ENVIRONMENT = os.environ["ENVIRONMENT"]
 THING_NAME = os.environ["THING_NAME"]
@@ -24,6 +25,17 @@ def _response(status_code, body):
 
 def _get_claims(event):
     return event.get("requestContext", {}).get("authorizer", {}).get("jwt", {}).get("claims", {})
+
+
+def _resolve_department(claims, user_id):
+    """Token claim first; falls back to UsersTable for departments assigned after the token was issued."""
+    department_id = claims.get("department")
+    if department_id:
+        return department_id
+    if not user_id or user_id == "unknown":
+        return None
+    item = users_table.get_item(Key={"userId": user_id}).get("Item")
+    return item.get("departmentId") if item else None
 
 
 def _get_shadow_state():
@@ -57,7 +69,6 @@ def handler(event, context):
     route_key = event.get("routeKey", "")
     claims = _get_claims(event)
     user_id = claims.get("sub", "unknown")
-    department_id = claims.get("department")
 
     if route_key == "GET /state":
         return _response(200, _get_shadow_state())
@@ -65,6 +76,7 @@ def handler(event, context):
     body = json.loads(event.get("body") or "{}")
 
     if route_key == "POST /commands/lights":
+        department_id = _resolve_department(claims, user_id)
         if not department_id:
             return _response(403, {"error": "User has no assigned department"})
         state = body.get("state")

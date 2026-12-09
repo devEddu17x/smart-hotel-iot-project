@@ -21,11 +21,21 @@ Obtener del stack `smart-hotel-iot-<env>` (`us-east-1`):
   - El claim `department` (`"201"`, `"301"`, `"401"`) viene dentro del ID Token (inyectado por `PreTokenGeneration`).
 - **Identity Pool**: Intercambiar el `idToken` por credenciales AWS temporales (`AccessKeyId`, `SecretAccessKey`, `SessionToken`) para firmar la conexión MQTT over WSS.
 
+### Departamento del usuario (elección única)
+
+- Cada departamento (`201`, `301`, `401`) admite **una sola cuenta de residente**.
+- Tras registrarse e iniciar sesión, si el ID Token no trae `department`, el cliente muestra los departamentos
+  **disponibles** (`GET /departments`) y el usuario elige uno con `POST /me/department`. Solo se puede elegir
+  **una vez**; para cambiarlo, un administrador edita `departmentId` en `UsersTable`.
+- Después de elegir, **renovar la sesión** (refresh del token) para que el ID Token traiga el claim `department`.
+  Mientras tanto, `/commands/lights` y `/rfid-cards` ya funcionan (leen `UsersTable` si falta el claim).
+- Si no hay departamentos disponibles, la cuenta funciona igual pero sin control de luces ni tarjetas RFID.
+
 ---
 
 ## 3. Endpoints HTTP API v2
 
-Base URL: `<ApiUrl>` — Header: `Authorization: Bearer <idToken>`
+Base URL: `<ApiUrl>` — Header: `Authorization: Bearer <idToken>` (excepto `GET /departments`)
 
 | Método | Ruta | Body / Params | Notas |
 | :--- | :--- | :--- | :--- |
@@ -34,7 +44,7 @@ Base URL: `<ApiUrl>` — Header: `Authorization: Bearer <idToken>`
 | `POST` | `/commands/garage` | `{"action": "open" \| "close" \| "stop"}` | `409 Conflict` si el motor ya está en movimiento. |
 | `POST` | `/commands/door` | `{"action": "open"}` | Abre puerta principal. |
 | `POST` | `/commands/alarm` | `{"action": "silence"}` | Silencia/resetea la alarma. |
-| `GET` | `/camera/stream` | — | Devuelve `{"hlsUrl": "https://...m3u8"}` (válida 300s). |
+| `GET` | `/camera/stream` | — | Devuelve `{"hlsUrl": "https://...m3u8"}` (válida 300s). `404` si la cámara no está transmitiendo. |
 | `GET` | `/camera/snapshots` | — | Lista últimos 20 snapshots S3 con URLs firmadas. |
 | `GET` | `/me` | — | Perfil de `UsersTable` y `departmentId`. |
 | `PUT` | `/me` | `{"name": "..."}` | Solo modifica `name` (`403` si incluye `departmentId`). |
@@ -42,6 +52,9 @@ Base URL: `<ApiUrl>` — Header: `Authorization: Bearer <idToken>`
 | `POST` | `/rfid-cards` | `{"cardUid": "A1B2C3D4", "label": "..."}` | Agrega tarjeta RFID al departamento. |
 | `DELETE` | `/rfid-cards/{cardUid}` | Path `cardUid` | Elimina tarjeta del departamento. |
 | `GET` | `/events` | — | Últimos 30 eventos de `EventsTable`. |
+| `GET` | `/departments` | — | **Pública (sin token).** `{"departments": [{"departmentId": "201", "available": true}, ...]}`. |
+| `POST` | `/me/department` | `{"departmentId": "201"}` | Asigna el departamento **una sola vez**. `409` si ya tiene uno (`departmentId`) o si está ocupado (`availableDepartments`). Luego renovar el token. |
+| `POST` | `/iot/attach-policy` | — | Adjunta la IoT policy al `identityId` del usuario (idempotente). Llamar antes de conectar por MQTT. |
 
 ---
 
@@ -49,6 +62,9 @@ Base URL: `<ApiUrl>` — Header: `Authorization: Bearer <idToken>`
 
 - **Endpoint y Puerto**: `wss://<iot-ats-endpoint>:443/mqtt` (autenticación **AWS SigV4** con credenciales temporales de Cognito Identity Pool).
 - **Permisos del rol autenticado**: Solo `iot:Connect`, `iot:Subscribe`, `iot:Receive` (los comandos físicos siempre pasan por HTTP API v2).
+- **IoT policy por identidad**: AWS IoT exige además una IoT policy adjunta al `identityId` de cada usuario.
+  Llamar a `POST /iot/attach-policy` (idempotente) **antes de cada conexión MQTT**; sin esto la conexión se cierra
+  justo después de conectar.
 - **Tópicos a suscribirse**:
   - `building/<env>/events` (alertas, intrusión, accesos RFID)
   - `building/<env>/telemetry` (estado en vivo de puerta, luces, cochera)

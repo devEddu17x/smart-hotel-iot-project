@@ -23,20 +23,30 @@ Obtén los valores del entorno (`dev` | `qa` | `prod`) desde los `Outputs` de Cl
   - El ID Token incluye el claim `department` (`"201"`, `"301"`, `"401"`) inyectado por `PreTokenGeneration`.
 - **Credenciales temporales para MQTT**: Intercambiar el `idToken` en **Cognito Identity Pool** (`IdentityPoolId`) para obtener credenciales AWS temporales (`AccessKeyId`, `SecretAccessKey`, `SessionToken`).
 
+### Departamento del usuario (elección única)
+
+- Cada departamento (`201`, `301`, `401`) admite **una sola cuenta de residente**.
+- Tras registrarse e iniciar sesión, si el ID Token no trae `department`, el cliente muestra los departamentos
+  **disponibles** (`GET /departments`) y el usuario elige uno con `POST /me/department`. Solo se puede elegir
+  **una vez**; para cambiarlo, un administrador edita `departmentId` en `UsersTable`.
+- Después de elegir, **renovar la sesión** (refresh del token) para que el ID Token traiga el claim `department`.
+  Mientras tanto, `/commands/lights` y `/rfid-cards` ya funcionan (leen `UsersTable` si falta el claim).
+- Si no hay departamentos disponibles, la cuenta funciona igual pero sin control de luces ni tarjetas RFID.
+
 ---
 
 ## 3. HTTP API v2 (REST / JSON)
 
-Base URL: `<ApiUrl>` — Header obligatorio: `Authorization: Bearer <idToken>`
+Base URL: `<ApiUrl>` — Header obligatorio: `Authorization: Bearer <idToken>` (excepto `GET /departments`)
 
 | Método | Ruta | Body / Params | Respuesta / Notas |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/state` | — | Estado actual del Device Shadow (`desired` / `reported`). |
-| `POST` | `/commands/lights` | `{"state": true \| false}` | Controla la luz del departamento del usuario (`department` del JWT). |
+| `POST` | `/commands/lights` | `{"state": true \| false}` | Controla la luz del departamento del usuario (`department` del JWT o, si falta, de `UsersTable`). |
 | `POST` | `/commands/garage` | `{"action": "open" \| "close" \| "stop"}` | Devuelve `409 Conflict` si el motor ya está en movimiento. |
 | `POST` | `/commands/door` | `{"action": "open"}` | Abre puerta principal (servomotor). |
 | `POST` | `/commands/alarm` | `{"action": "silence"}` | Silencia/resetea la alarma. |
-| `GET` | `/camera/stream` | — | `{"hlsUrl": "https://...m3u8"}` (expira en 300s). |
+| `GET` | `/camera/stream` | — | `{"hlsUrl": "https://...m3u8"}` (expira en 300s). `404` si la cámara no está transmitiendo. |
 | `GET` | `/camera/snapshots` | — | Últimos 20 snapshots S3 con Presigned URLs (`url`). |
 | `GET` | `/me` | — | Perfil del usuario en `UsersTable` + `departmentId`. |
 | `PUT` | `/me` | `{"name": "..."}` | Solo actualiza `name` (`403` si envía `departmentId`). |
@@ -44,12 +54,18 @@ Base URL: `<ApiUrl>` — Header obligatorio: `Authorization: Bearer <idToken>`
 | `POST` | `/rfid-cards` | `{"cardUid": "A1B2C3D4", "label": "..."}` | Registra tarjeta para el departamento del usuario. |
 | `DELETE` | `/rfid-cards/{cardUid}` | Path `cardUid` | Elimina tarjeta (solo si pertenece al mismo dpto). |
 | `GET` | `/events` | — | Últimos 30 eventos de `EventsTable`. |
+| `GET` | `/departments` | — | **Pública (sin token).** `{"departments": [{"departmentId": "201", "available": true}, ...]}`. |
+| `POST` | `/me/department` | `{"departmentId": "201"}` | Asigna el departamento **una sola vez**. `409` si ya tiene uno (`departmentId`) o si está ocupado (`availableDepartments`). Luego renovar el token. |
+| `POST` | `/iot/attach-policy` | — | Adjunta la IoT policy al `identityId` del usuario (idempotente). Llamar antes de conectar por MQTT. |
 
 ---
 
 ## 4. Tiempo Real — MQTT over WebSockets (WSS)
 
 - **Protocolo y Puerto**: `wss://<iot-ats-endpoint>:443/mqtt` firmado con **AWS SigV4** usando las credenciales del Identity Pool.
+- **IoT policy por identidad**: AWS IoT exige además una IoT policy adjunta al `identityId` de cada usuario.
+  Llamar a `POST /iot/attach-policy` (idempotente) **antes de cada conexión MQTT**; sin esto la conexión se cierra
+  justo después de conectar.
 - **Tópicos permitidos para suscripción** (`iot:Subscribe` / `iot:Receive`):
   - `building/<env>/events` — Eventos puntuales (RFID, puerta forzada, alertas).
   - `building/<env>/telemetry` — Estado en vivo (sensores, luces, cochera).
