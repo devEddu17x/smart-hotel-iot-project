@@ -22,7 +22,7 @@ El sistema físico mantiene su operación básica de seguridad y control local a
     - Estado y comandos: `GET /state`, `POST /commands/{lights,garage,door,alarm}` (soporte multi-departamento para admin, registro de actor `actorName`/`actorEmail`/`userId` y captura de fotograma KVS en puerta/cochera).
     - Cámara: `GET /camera/stream`, `GET /camera/snapshots`, `POST /camera/snapshots/upload-url` (con `X-Device-Key` y vinculación por `eventId` a `EventsTable`).
     - Administración (solo `admin`): `GET/POST /admin/users`, `PUT/DELETE /admin/users/{userId}`, `POST /rfid-cards`, `PUT/DELETE /rfid-cards/{cardUid}` (activar/desactivar y sincronizar Named Shadow `rfid`).
-    - Consultas y perfil: `GET /departments`, `GET/PUT /me`, `GET /rfid-cards`, `GET /events` (con URLs firmadas de fotos y auditoría `USER_*`/`RFID_CARD_*`), y `POST /iot/attach-policy`.
+    - Consultas y perfil: `GET /departments`, `GET/PUT /me`, `GET /rfid-cards`, `GET /events` (con URLs firmadas de fotos y auditoría `USER_*`/`RFID_CARD_*`; el residente solo ve, desde que se creó su cuenta, puerta, cochera y la luz de su departamento, y los movimientos de otros llegan anónimos), y `POST /iot/attach-policy`.
 - **Base de Datos**:
   - **Amazon DynamoDB** (`PAY_PER_REQUEST`): `smart-hotel-events-{env}` (PK `buildingId`, SK `timestamp`, TTL 30 días, actor + claves de fotos), `smart-hotel-rfid-cards-{env}` (PK `cardUid`, GSI `DepartmentIndex`, asignadas a usuario y estado `active`) y `smart-hotel-users-{env}` (PK `userId`, GSI `DepartmentIndex`, `role` + `departmentId`).
 - **Video y Vigilancia**:

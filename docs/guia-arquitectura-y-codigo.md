@@ -89,7 +89,15 @@ Controla todo lo físico del edificio:
 - `POST /me/department`: asigna un departamento al usuario usando una **transacción atómica de DynamoDB** (`transact_write_items` con un ítem `department-lock#<id>`) para impedir que dos usuarios tomen el mismo departamento al mismo tiempo.
 - `GET /me` y `PUT /me`: leer/actualizar nombre del residente (bloquea cambios manuales de `departmentId` con `403`).
 - `GET /rfid-cards`, `POST /rfid-cards`, `DELETE /rfid-cards/{cardUid}`: CRUD de tarjetas RFID filtrado estrictamente al departamento del usuario.
-- `GET /events`: consulta los últimos 30 eventos del edificio (`buildingId = "main"`, orden descendente por `timestamp`).
+- `GET /events`: consulta los eventos del edificio (`buildingId = "main"`, orden descendente por `timestamp`, `limit` 1–150, por defecto 80).
+  - **Administrador**: ve todo (admite filtros `type`, `departmentId`, `userId`).
+  - **Residente**: solo eventos **desde que se creó su cuenta** (`createdAt` en UsersTable) y solo de tres tipos:
+    puerta principal (`DOOR_CMD`, `DOOR_LOCAL`, `RFID_ACCESS` permitido), cochera (`GARAGE_CMD`, `GARAGE_LOCAL`)
+    y la luz de **su** departamento (`LIGHT_CMD`, `LIGHT_LOCAL`). Si la puerta o la cochera las movió otra persona,
+    el evento llega **sin** nombre, correo, departamento, tarjeta ni fotos. Alertas (`DOOR_FORCED`, `ALARM_*`),
+    tarjetas denegadas y auditoría (`USER_*`, `RFID_CARD_*`) son solo para administradores.
+    La app Android aplica la misma regla a los eventos en vivo de MQTT (`EventVisibility`).
+- `GET /me`: además de nombre, departamento y rol, devuelve `createdAt` (fecha de creación de la cuenta).
 
 ### 5. `infra/src/lambdas/iot_attach/handler.py` (`smart-hotel-iot-attach-{env}`)
 - `POST /iot/attach-policy`: toma el ID token del header `Authorization: Bearer <token>`, obtiene el `IdentityId` del usuario en Cognito Identity Pool y ejecuta `iot.attach_policy(policyName=MobileIoTPolicy, target=identity_id)`.
