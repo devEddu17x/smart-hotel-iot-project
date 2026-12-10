@@ -448,6 +448,66 @@ def _admin_delete_user(caller_id, target_user_id, actor):
     return _response(200, {"deleted": target_user_id})
 
 
+# ---- Resident event visibility ----
+# A resident only sees, from the moment their account was created:
+#   - main door and garage movements (someone else's: without name, department, card or photos),
+#   - the light of their own department.
+# Security alerts, denied cards and admin audit events (USER_*, RFID_CARD_*) are admin-only.
+# Keep in sync with EventVisibility (Android app, core/domain/Activity.kt).
+RESIDENT_SHARED_EVENTS = {"DOOR_CMD", "DOOR_LOCAL", "GARAGE_CMD", "GARAGE_LOCAL"}
+RESIDENT_LIGHT_EVENTS = {"LIGHT_CMD", "LIGHT_LOCAL"}
+PRIVATE_EVENT_FIELDS = (
+    "userId", "actorName", "actorEmail", "actorRole", "departmentId", "residentName",
+    "cardUid", "cardLabel", "kvsSnapshotKey", "esp32SnapshotKey",
+)
+
+
+def _iso_to_event_ts(value):
+    """createdAt (datetime.isoformat) -> the EventsTable sort-key format (2026-01-01T00:00:00.000Z)."""
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone(timezone.utc)
+        return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    except ValueError:
+        return None
+
+
+def _resident_view(item, user_id, department_id):
+    """Returns the event as the resident may see it, or None if it is not for them."""
+    event_type = str(item.get("eventType", "")).upper()
+    own = bool(user_id) and item.get("userId") == user_id
+    if event_type in RESIDENT_LIGHT_EVENTS:
+        return item if department_id and item.get("departmentId") == department_id else None
+    is_door_card = event_type == "RFID_ACCESS" and item.get("allowed") in (True, "true", "1", 1)
+    if event_type in RESIDENT_SHARED_EVENTS or is_door_card:
+        if own:
+            return item
+        return {k: v for k, v in item.items() if k not in PRIVATE_EVENT_FIELDS}
+    return None
+
+
+def _resident_events(user_id, department_id, user_item, limit):
+    since = _iso_to_event_ts((user_item or {}).get("createdAt")) if user_item else None
+    condition = Key("buildingId").eq("main")
+    if since:
+        condition = condition & Key("timestamp").gte(since)
+    result, start_key, pages = [], None, 0
+    # Residents keep only a few event types, so read several pages until `limit` is reached.
+    while len(result) < limit and pages < 10:
+        kwargs = {"KeyConditionExpression": condition, "ScanIndexForward": False, "Limit": 200}
+        if start_key:
+            kwargs["ExclusiveStartKey"] = start_key
+        resp = events_table.query(**kwargs)
+        pages += 1
+        for item in resp.get("Items", []):
+            view = _resident_view(item, user_id, department_id)
+            if view is not None:
+                result.append(view)
+        start_key = resp.get("LastEvaluatedKey")
+        if not start_key:
+            break
+    return result[:limit]
+
+
 def handler(event, context):
     route_key = event.get("routeKey", "")
 
@@ -478,6 +538,7 @@ def handler(event, context):
             "departmentId": _resolve_department(claims, user_id, user_item) or "",
             "role": "admin" if is_admin else "resident",
             "isAdmin": is_admin,
+            "createdAt": (user_item or {}).get("createdAt") or "",
             "profile": user_item,
         })
 
@@ -694,22 +755,15 @@ def handler(event, context):
         except ValueError:
             limit = 80
 
-        resp = events_table.query(
-            KeyConditionExpression=Key("buildingId").eq("main"),
-            ScanIndexForward=False,
-            Limit=limit,
-        )
-        items = resp.get("Items", [])
-
         if not is_admin:
-            department_id = _resolve_department(claims, user_id, user_item)
-            items = [
-                e for e in items
-                if e.get("userId") == user_id
-                or (department_id and e.get("departmentId") == department_id)
-                or e.get("eventType") in ("DOOR_FORCED", "ALARM_CLEARED")
-            ]
+            items = _resident_events(user_id, _resolve_department(claims, user_id, user_item), user_item, limit)
         else:
+            resp = events_table.query(
+                KeyConditionExpression=Key("buildingId").eq("main"),
+                ScanIndexForward=False,
+                Limit=limit,
+            )
+            items = resp.get("Items", [])
             filter_type = str(params.get("type") or "").strip().upper()
             filter_dept = str(params.get("departmentId") or "").strip()
             filter_user = str(params.get("userId") or "").strip()
