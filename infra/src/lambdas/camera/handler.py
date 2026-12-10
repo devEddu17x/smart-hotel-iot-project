@@ -1,15 +1,21 @@
 import json
 import os
+import re
 from datetime import datetime, timezone
 import boto3
+from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 kvs = boto3.client("kinesisvideo")
 s3 = boto3.client("s3")
+dynamodb = boto3.resource("dynamodb")
 
 KVS_STREAM_NAME = os.environ["KVS_STREAM_NAME"]
 SNAPSHOTS_BUCKET = os.environ["SNAPSHOTS_BUCKET_NAME"]
+EVENTS_TABLE_NAME = os.environ.get("EVENTS_TABLE_NAME", "")
 DEVICE_API_KEY = os.environ.get("DEVICE_API_KEY", "")
+
+events_table = dynamodb.Table(EVENTS_TABLE_NAME) if EVENTS_TABLE_NAME else None
 
 
 def _response(status_code, body):
@@ -18,6 +24,39 @@ def _response(status_code, body):
         "headers": {"Content-Type": "application/json"},
         "body": json.dumps(body),
     }
+
+
+def _attach_snapshot_to_event(event_id, event_timestamp, key):
+    if not events_table or not event_id:
+        return
+    try:
+        if event_timestamp:
+            try:
+                events_table.update_item(
+                    Key={"buildingId": "main", "timestamp": event_timestamp},
+                    UpdateExpression="SET esp32SnapshotKey = :k",
+                    ConditionExpression="attribute_exists(buildingId)",
+                    ExpressionAttributeValues={":k": key},
+                )
+                return
+            except ClientError:
+                pass
+
+        resp = events_table.query(
+            KeyConditionExpression=Key("buildingId").eq("main"),
+            ScanIndexForward=False,
+            Limit=15,
+        )
+        for item in resp.get("Items", []):
+            if item.get("eventId") == event_id:
+                events_table.update_item(
+                    Key={"buildingId": "main", "timestamp": item["timestamp"]},
+                    UpdateExpression="SET esp32SnapshotKey = :k",
+                    ExpressionAttributeValues={":k": key},
+                )
+                return
+    except Exception as exc:
+        print(f"[CAM] Failed to attach snapshot {key} to event {event_id}: {exc}")
 
 
 def handler(event, context):
@@ -39,8 +78,6 @@ def handler(event, context):
                 Expires=300,
             )
         except ClientError as exc:
-            # KVS raises ResourceNotFoundException when the stream has no recent fragments
-            # (the Raspberry Pi is not streaming).
             if exc.response["Error"]["Code"] == "ResourceNotFoundException":
                 return _response(404, {"error": "No live video available"})
             raise
@@ -76,8 +113,21 @@ def handler(event, context):
         if not DEVICE_API_KEY or headers.get("x-device-key") != DEVICE_API_KEY:
             return _response(401, {"error": "Invalid device key"})
 
-        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        key = f"snapshots/{ts}.jpg"
+        try:
+            body = json.loads(event.get("body") or "{}")
+        except json.JSONDecodeError:
+            body = {}
+
+        raw_event_id = str(body.get("eventId") or "").strip()
+        event_id = re.sub(r"[^A-Za-z0-9_-]", "", raw_event_id)[:64]
+        event_timestamp = str(body.get("eventTimestamp") or "").strip()
+
+        if event_id:
+            key = f"snapshots/events/{event_id}-esp32.jpg"
+        else:
+            ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            key = f"snapshots/{ts}.jpg"
+
         upload_url = s3.generate_presigned_url(
             "put_object",
             Params={
@@ -87,6 +137,10 @@ def handler(event, context):
             },
             ExpiresIn=60,
         )
+
+        if event_id:
+            _attach_snapshot_to_event(event_id, event_timestamp, key)
+
         return _response(200, {"key": key, "uploadUrl": upload_url})
 
     return _response(404, {"error": "Route not found"})

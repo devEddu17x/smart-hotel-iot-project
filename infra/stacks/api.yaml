@@ -43,12 +43,6 @@ Parameters:
   MobileIoTPolicyName:
     Type: String
     Description: AWS IoT Policy name attached to authenticated Cognito identities
-  DeviceApiKey:
-    Type: String
-    Description: Cognito Identity Pool ID used by clients for MQTT over WSS
-  MobileIoTPolicyName:
-    Type: String
-    Description: AWS IoT Policy name attached to authenticated Cognito identities
 Resources:
   CameraDeviceSecret:
     Type: AWS::SecretsManager::Secret
@@ -97,19 +91,23 @@ Resources:
       Runtime: python3.12
       Handler: handler.handler
       CodeUri: ../src/lambdas/commands/
-      Timeout: 10
-      MemorySize: 128
+      Timeout: 15
+      MemorySize: 256
       Environment:
         Variables:
           ENVIRONMENT: !Ref Environment
           THING_NAME: !Ref ThingName
           EVENTS_TABLE_NAME: !Ref EventsTableName
           USERS_TABLE_NAME: !Ref UsersTableName
+          KVS_STREAM_NAME: !Ref KvsStreamName
+          SNAPSHOTS_BUCKET_NAME: !Ref SnapshotsBucketName
       Policies:
         - DynamoDBWritePolicy:
             TableName: !Ref EventsTableName
         - DynamoDBReadPolicy:
             TableName: !Ref UsersTableName
+        - S3CrudPolicy:
+            BucketName: !Ref SnapshotsBucketName
         - Statement:
             - Effect: Allow
               Action:
@@ -119,7 +117,12 @@ Resources:
               Action:
                 - iot:GetThingShadow
                 - iot:UpdateThingShadow
-              Resource: !Sub 'arn:aws:iot:${AWS::Region}:${AWS::AccountId}:thing/${ThingName}'
+              Resource: !Sub 'arn:aws:iot:${AWS::Region}:${AWS::AccountId}:thing/${ThingName}*'
+            - Effect: Allow
+              Action:
+                - kinesisvideo:GetDataEndpoint
+                - kinesisvideo:GetImages
+              Resource: !Ref KvsStreamArn
       Events:
         GetState:
           Type: HttpApi
@@ -173,10 +176,13 @@ Resources:
         Variables:
           KVS_STREAM_NAME: !Ref KvsStreamName
           SNAPSHOTS_BUCKET_NAME: !Ref SnapshotsBucketName
+          EVENTS_TABLE_NAME: !Ref EventsTableName
           DEVICE_API_KEY: !Sub '{{resolve:secretsmanager:${CameraDeviceSecret}:SecretString}}'
       Policies:
         - S3CrudPolicy:
             BucketName: !Ref SnapshotsBucketName
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventsTableName
         - Statement:
             - Effect: Allow
               Action:
@@ -215,20 +221,41 @@ Resources:
       Runtime: python3.12
       Handler: handler.handler
       CodeUri: ../src/lambdas/users/
-      Timeout: 10
-      MemorySize: 128
+      Timeout: 15
+      MemorySize: 256
       Environment:
         Variables:
           USERS_TABLE_NAME: !Ref UsersTableName
           RFID_CARDS_TABLE_NAME: !Ref RfidCardsTableName
           EVENTS_TABLE_NAME: !Ref EventsTableName
+          SNAPSHOTS_BUCKET_NAME: !Ref SnapshotsBucketName
+          USER_POOL_ID: !Ref UserPoolId
+          THING_NAME: !Ref ThingName
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref UsersTableName
         - DynamoDBCrudPolicy:
             TableName: !Ref RfidCardsTableName
-        - DynamoDBReadPolicy:
+        - DynamoDBCrudPolicy:
             TableName: !Ref EventsTableName
+        - S3ReadPolicy:
+            BucketName: !Ref SnapshotsBucketName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:AdminCreateUser
+                - cognito-idp:AdminSetUserPassword
+                - cognito-idp:AdminDeleteUser
+                - cognito-idp:AdminAddUserToGroup
+                - cognito-idp:AdminRemoveUserFromGroup
+                - cognito-idp:AdminGetUser
+                - cognito-idp:ListUsers
+              Resource: !Sub 'arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/${UserPoolId}'
+            - Effect: Allow
+              Action:
+                - iot:UpdateThingShadow
+                - iot:GetThingShadow
+              Resource: !Sub 'arn:aws:iot:${AWS::Region}:${AWS::AccountId}:thing/${ThingName}*'
       Events:
         GetMe:
           Type: HttpApi
@@ -242,12 +269,6 @@ Resources:
             ApiId: !Ref SmartHotelHttpApi
             Path: /me
             Method: PUT
-        AssignDepartment:
-          Type: HttpApi
-          Properties:
-            ApiId: !Ref SmartHotelHttpApi
-            Path: /me/department
-            Method: POST
         ListDepartments:
           Type: HttpApi
           Properties:
@@ -256,6 +277,30 @@ Resources:
             Method: GET
             Auth:
               Authorizer: NONE
+        AdminListUsers:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SmartHotelHttpApi
+            Path: /admin/users
+            Method: GET
+        AdminCreateUser:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SmartHotelHttpApi
+            Path: /admin/users
+            Method: POST
+        AdminUpdateUser:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SmartHotelHttpApi
+            Path: /admin/users/{userId}
+            Method: PUT
+        AdminDeleteUser:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SmartHotelHttpApi
+            Path: /admin/users/{userId}
+            Method: DELETE
         ListRfidCards:
           Type: HttpApi
           Properties:
@@ -268,6 +313,12 @@ Resources:
             ApiId: !Ref SmartHotelHttpApi
             Path: /rfid-cards
             Method: POST
+        UpdateRfidCard:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SmartHotelHttpApi
+            Path: /rfid-cards/{cardUid}
+            Method: PUT
         DeleteRfidCard:
           Type: HttpApi
           Properties:

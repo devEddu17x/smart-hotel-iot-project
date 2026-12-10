@@ -33,7 +33,13 @@ Resources:
         Environment: !Ref Environment
         EventsTableName: !GetAtt DataStack.Outputs.EventsTableName
         EventsTableArn: !GetAtt DataStack.Outputs.EventsTableArn
+        RfidCardsTableName: !GetAtt DataStack.Outputs.RfidCardsTableName
+        RfidCardsTableArn: !GetAtt DataStack.Outputs.RfidCardsTableArn
+        UsersTableName: !GetAtt DataStack.Outputs.UsersTableName
+        UsersTableArn: !GetAtt DataStack.Outputs.UsersTableArn
+        KvsStreamName: !GetAtt MediaStack.Outputs.KvsStreamName
         KvsStreamArn: !GetAtt MediaStack.Outputs.KvsStreamArn
+        SnapshotsBucketName: !GetAtt MediaStack.Outputs.SnapshotsBucketName
 
   MediaStack:
     Type: AWS::CloudFormation::Stack
