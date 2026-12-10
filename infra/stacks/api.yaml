@@ -43,6 +43,12 @@ Parameters:
   MobileIoTPolicyName:
     Type: String
     Description: AWS IoT Policy name attached to authenticated Cognito identities
+  DeviceApiKey:
+    Type: String
+    Description: Cognito Identity Pool ID used by clients for MQTT over WSS
+  MobileIoTPolicyName:
+    Type: String
+    Description: AWS IoT Policy name attached to authenticated Cognito identities
 Resources:
   CameraDeviceSecret:
     Type: AWS::SecretsManager::Secret
