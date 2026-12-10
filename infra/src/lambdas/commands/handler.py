@@ -21,7 +21,6 @@ KVS_STREAM_NAME = os.environ.get("KVS_STREAM_NAME", "")
 SNAPSHOTS_BUCKET = os.environ.get("SNAPSHOTS_BUCKET_NAME", "")
 
 VALID_DEPARTMENTS = {"201", "301", "401"}
-GARAGE_BUSY_STATES = {"opening", "closing", "Abriendo... (Antihorario)", "Cerrando... (Horario)"}
 
 
 def _response(status_code, body):
@@ -190,18 +189,8 @@ def handler(event, context):
         if action not in ("open", "close", "stop"):
             return _response(400, {"error": "'action' must be 'open', 'close', or 'stop'"})
 
-        if action in ("open", "close"):
-            reported = _get_shadow_state().get("reported", {})
-            garage_state = reported.get("garage", "")
-            if garage_state in GARAGE_BUSY_STATES:
-                return _response(409, {
-                    "error": "Garage operation already in progress",
-                    "currentState": garage_state,
-                })
-
         event_id = str(uuid.uuid4())
         ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-
         iot_data.publish(
             topic=f"building/{ENVIRONMENT}/commands/garage",
             qos=1,
