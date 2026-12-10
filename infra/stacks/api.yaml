@@ -1,6 +1,9 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: HTTP API v2 and Lambda functions for commands, camera, and user management
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
 
 Parameters:
   Environment:
@@ -42,11 +45,24 @@ Parameters:
     Description: AWS IoT Policy name attached to authenticated Cognito identities
   DeviceApiKey:
     Type: String
-    NoEcho: true
-    Default: change-me-in-params
-    Description: Shared key for ESP32-CAM snapshot upload URL requests
-
+    Description: Cognito Identity Pool ID used by clients for MQTT over WSS
+  MobileIoTPolicyName:
+    Type: String
+    Description: AWS IoT Policy name attached to authenticated Cognito identities
 Resources:
+  CameraDeviceSecret:
+    Type: AWS::SecretsManager::Secret
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Creates a unique camera upload credential for each environment
+        must:
+          - Keep the generated credential out of templates and outputs
+    Properties:
+      Description: Credential for ESP32-CAM snapshot upload requests
+      GenerateSecretString:
+        PasswordLength: 48
+        ExcludePunctuation: true
+
   SmartHotelHttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
@@ -141,6 +157,11 @@ Resources:
 
   CameraFunction:
     Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Issues camera upload URLs after checking the device credential
+        must:
+          - Resolve the camera credential from Secrets Manager
     Properties:
       FunctionName: !Sub 'smart-hotel-camera-${Environment}'
       Runtime: python3.12
@@ -152,7 +173,7 @@ Resources:
         Variables:
           KVS_STREAM_NAME: !Ref KvsStreamName
           SNAPSHOTS_BUCKET_NAME: !Ref SnapshotsBucketName
-          DEVICE_API_KEY: !Ref DeviceApiKey
+          DEVICE_API_KEY: !Sub '{{resolve:secretsmanager:${CameraDeviceSecret}:SecretString}}'
       Policies:
         - S3CrudPolicy:
             BucketName: !Ref SnapshotsBucketName
