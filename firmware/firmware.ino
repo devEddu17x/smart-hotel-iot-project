@@ -75,8 +75,8 @@ const char *ssid = WIFI_SSID;
 const char *password = WIFI_PASSWORD;
 
 // TIEMPOS DE GIRO DEL MOTOR DE LA COCHERA (Subir y Bajar configurados por separado)
-const unsigned long TIEMPO_COCHERA_SUBIR_SEGUNDOS = 14; // <-- TIEMPO PARA SUBIR / ABRIR (en segundos)
-const unsigned long TIEMPO_COCHERA_BAJAR_SEGUNDOS = 13; // <-- TIEMPO PARA BAJAR / CERRAR (en segundos)
+const unsigned long TIEMPO_COCHERA_SUBIR_SEGUNDOS = 24; // <-- TIEMPO PARA SUBIR / ABRIR (en segundos)
+const unsigned long TIEMPO_COCHERA_BAJAR_SEGUNDOS = 23; // <-- TIEMPO PARA BAJAR / CERRAR (en segundos)
 const unsigned long DURACION_COCHERA_SUBIR_MS = TIEMPO_COCHERA_SUBIR_SEGUNDOS * 1000UL;
 const unsigned long DURACION_COCHERA_BAJAR_MS = TIEMPO_COCHERA_BAJAR_SEGUNDOS * 1000UL;
 
@@ -360,14 +360,14 @@ void inicializarPines()
   pinMode(PIN_BUZZER, OUTPUT);
   noTone(PIN_BUZZER);
 
-  // Módulo 4 Relés (Active-LOW) - HIGH para asegurar apagado en arranque
-  digitalWrite(PIN_LUZ_DPTO1, RELE_APAGADO);
-  digitalWrite(PIN_LUZ_DPTO2, RELE_APAGADO);
-  digitalWrite(PIN_LUZ_DPTO3, RELE_APAGADO);
-
+  // Módulo 4 Relés (Active-LOW) - HIGH después de pinMode para asegurar apagado en arranque (ESP32 Core 3.x)
   pinMode(PIN_LUZ_DPTO1, OUTPUT);
   pinMode(PIN_LUZ_DPTO2, OUTPUT);
   pinMode(PIN_LUZ_DPTO3, OUTPUT);
+
+  digitalWrite(PIN_LUZ_DPTO1, RELE_APAGADO);
+  digitalWrite(PIN_LUZ_DPTO2, RELE_APAGADO);
+  digitalWrite(PIN_LUZ_DPTO3, RELE_APAGADO);
 }
 
 void inicializarLCD()
