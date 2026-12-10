@@ -66,12 +66,13 @@
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
+#include "secrets.h"
 
 // ============================================================================
 // 1. CONFIGURACIÓN GENERAL Y TIEMPOS (VARIABLES CONFIGURABLES)
 // ============================================================================
-const char *ssid = "eddu";          // Nombre de red Wi-Fi
-const char *password = "linux1234"; // Contraseña Wi-Fi
+const char *ssid = WIFI_SSID;
+const char *password = WIFI_PASSWORD;
 
 // TIEMPOS DE GIRO DEL MOTOR DE LA COCHERA (Subir y Bajar configurados por separado)
 const unsigned long TIEMPO_COCHERA_SUBIR_SEGUNDOS = 14; // <-- TIEMPO PARA SUBIR / ABRIR (en segundos)

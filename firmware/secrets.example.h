@@ -1,6 +1,9 @@
 // Copy to secrets.h (or generate it with generar-secrets.ps1). secrets.h is git-ignored.
 #pragma once
 
+#define WIFI_SSID "YOUR_2_4_GHZ_WIFI"
+#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+
 #define AWS_ENV "dev"
 #define AWS_THING_NAME "smart-hotel-esp32-dev"
 #define AWS_IOT_ENDPOINT "<id>-ats.iot.us-east-1.amazonaws.com"

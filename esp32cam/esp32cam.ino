@@ -11,20 +11,27 @@
  *   - PSRAM: Enabled
  *   - Upload with the ESP32-CAM-MB base (micro-USB)
  *
- * Fill in the 4 values below. Do not commit them to a public repo.
+ * Copy secrets.example.h to secrets.h and configure Wi-Fi.
+ * Open the IP printed on Serial at 115200 baud to test local snapshots.
  */
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include "esp_camera.h"
+#include <WebServer.h>
+#include <ESPmDNS.h>
+#include <time.h>
+#include "aws_roots.h"
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+#include "secrets.example.h"
+#endif
 
-// ====== CONFIG ======
-const char* WIFI_SSID     = "TU_WIFI";
-const char* WIFI_PASSWORD = "TU_CLAVE";
-const char* API_URL       = "https://8xwq2q4ldb.execute-api.us-east-1.amazonaws.com/dev";
-const char* DEVICE_KEY    = "PEGA_AQUI_LA_DEVICE_API_KEY";
-const unsigned long SNAPSHOT_INTERVAL_MS = 60UL * 1000UL;  // one photo per minute
-// =====================
+const unsigned long SNAPSHOT_INTERVAL_MS = 60UL * 1000UL;
+WebServer cameraServer(80);
+bool networkAnnounced = false;
+unsigned long lastWiFiAttempt = 0;
 
 // AI-Thinker ESP32-CAM pin map
 #define PWDN_GPIO_NUM     32
@@ -75,17 +82,66 @@ bool initCamera() {
   return true;
 }
 
-void connectWiFi() {
-  if (WiFi.status() == WL_CONNECTED) return;
-  Serial.printf("[WIFI] Connecting to %s", WIFI_SSID);
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) {
-    delay(500);
-    Serial.print(".");
+bool cloudConfigured() {
+  return String(API_URL).startsWith("https://") && strlen(DEVICE_KEY) > 0
+      && String(DEVICE_KEY) != "PEGA_AQUI_LA_DEVICE_API_KEY";
+}
+
+void captureLocal() {
+  camera_fb_t* frame = esp_camera_fb_get();
+  if (!frame) {
+    cameraServer.send(503, "text/plain", "Camera capture failed");
+    Serial.println("[CAM] local capture failed");
+    return;
   }
-  Serial.println(WiFi.status() == WL_CONNECTED ? " OK" : " FAILED");
+  cameraServer.sendHeader("Cache-Control", "no-store");
+  cameraServer.setContentLength(frame->len);
+  cameraServer.send(200, "image/jpeg", "");
+  WiFiClient connection = cameraServer.client();
+  size_t written = connection.write(frame->buf, frame->len);
+  Serial.printf("[CAM] local JPEG: %u/%u bytes\n", (unsigned)written, (unsigned)frame->len);
+  esp_camera_fb_return(frame);
+}
+
+void startLocalCamera() {
+  cameraServer.on("/", HTTP_GET, []() {
+    cameraServer.send(200, "text/html", R"HTML(<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>ESP32-CAM</title><style>body{background:#131821;color:#eee;font:18px sans-serif;margin:24px}img{display:block;max-width:100%;margin-top:20px}</style>
+<h1>ESP32-CAM</h1><p id="status">Connecting to camera...</p><img id="camera" alt="Camera snapshot">
+<script>const photo=document.getElementById('camera'),status=document.getElementById('status');
+function refresh(){photo.src='/capture?t='+Date.now()}
+photo.onload=()=>{status.textContent='Camera connected. Photo updated '+new Date().toLocaleTimeString();setTimeout(refresh,1000)};
+photo.onerror=()=>{status.textContent='Capture failed. Retrying...';setTimeout(refresh,3000)};refresh();</script></html>)HTML");
+  });
+  cameraServer.on("/capture", HTTP_GET, captureLocal);
+  cameraServer.on("/health", HTTP_GET, []() {
+    cameraServer.send(200, "application/json", "{\"device\":\"esp32cam\",\"cameraInitialized\":true}");
+  });
+  cameraServer.begin();
+}
+
+void connectWiFi() {
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!networkAnnounced) {
+      networkAnnounced = true;
+      lastShot = millis() - SNAPSHOT_INTERVAL_MS;
+      configTime(0, 0, "pool.ntp.org", "time.google.com");
+      Serial.printf("[WIFI] IP: http://%s/\n", WiFi.localIP().toString().c_str());
+      if (MDNS.begin("esp32cam-edificio")) MDNS.addService("http", "tcp", 80);
+    }
+    return;
+  }
+  if (networkAnnounced) {
+    networkAnnounced = false;
+    MDNS.end();
+    Serial.println("[WIFI] Disconnected");
+  }
+  if (millis() - lastWiFiAttempt >= 30000) {
+    lastWiFiAttempt = millis();
+    Serial.printf("[WIFI] Retrying %s\n", WIFI_SSID);
+    WiFi.reconnect();
+  }
 }
 
 // Extracts a string value from a flat JSON object without extra libraries.
@@ -105,8 +161,10 @@ String jsonString(const String& json, const String& field) {
 
 bool requestUploadUrl(String& uploadUrl, String& key) {
   WiFiClientSecure client;
-  client.setInsecure();  // demo only: skips TLS certificate validation
+  client.setCACert(AWS_ROOT_CERTS);
   HTTPClient http;
+  http.setConnectTimeout(15000);
+  http.setTimeout(15000);
   String url = String(API_URL) + "/camera/snapshots/upload-url";
   if (!http.begin(client, url)) return false;
   http.addHeader("X-Device-Key", DEVICE_KEY);
@@ -123,23 +181,55 @@ bool requestUploadUrl(String& uploadUrl, String& key) {
   return uploadUrl.length() > 0;
 }
 
+class FrameStream : public Stream {
+ public:
+  FrameStream(const uint8_t* data, size_t size) : data_(data), size_(size), offset_(0) {}
+  int available() override { return size_ - offset_; }
+  int read() override { return offset_ < size_ ? data_[offset_++] : -1; }
+  int peek() override { return offset_ < size_ ? data_[offset_] : -1; }
+  void flush() override {}
+  size_t write(uint8_t) override { return 0; }
+ private:
+  const uint8_t* data_;
+  size_t size_;
+  size_t offset_;
+};
+
 bool uploadJpeg(const String& uploadUrl, uint8_t* buf, size_t len) {
   WiFiClientSecure client;
-  client.setInsecure();
+  client.setCACert(AWS_ROOT_CERTS);
+  client.setHandshakeTimeout(20);
   HTTPClient http;
+  http.setConnectTimeout(20000);
+  http.setTimeout(20000);
   if (!http.begin(client, uploadUrl)) return false;
   http.addHeader("Content-Type", "image/jpeg");
-  int code = http.PUT(buf, len);
+  FrameStream frame(buf, len);
+  int code = http.sendRequest("PUT", &frame, len);
   if (code != 200) {
     Serial.printf("[S3] PUT HTTP %d: %s\n", code, http.getString().c_str());
+    if (code < 0) {
+      char error[160] = {};
+      int tlsError = client.lastError(error, sizeof(error));
+      Serial.printf("[S3] %s; TLS %d: %s; free heap: %u\n",
+                    HTTPClient::errorToString(code).c_str(), tlsError, error,
+                    (unsigned)ESP.getFreeHeap());
+    }
   }
   http.end();
   return code == 200;
 }
 
 void takeAndUploadSnapshot() {
-  connectWiFi();
-  if (WiFi.status() != WL_CONNECTED) return;
+  if (!cloudConfigured() || WiFi.status() != WL_CONNECTED) return;
+  if (time(nullptr) < 1704067200) {
+    Serial.println("[TIME] Waiting for network time before HTTPS upload");
+    lastShot = millis() - SNAPSHOT_INTERVAL_MS + 5000;
+    return;
+  }
+
+  Serial.printf("[NET] Wi-Fi signal: %d dBm; free heap: %u bytes\n",
+                WiFi.RSSI(), (unsigned)ESP.getFreeHeap());
 
   camera_fb_t* fb = esp_camera_fb_get();
   if (!fb) {
@@ -164,15 +254,24 @@ void setup() {
     delay(5000);
     ESP.restart();
   }
-  connectWiFi();
-  takeAndUploadSnapshot();
+  Serial.printf("[CAM] Camera initialized, PSRAM: %s\n", psramFound() ? "yes" : "no");
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  Serial.printf("[WIFI] Connecting to %s\n", WIFI_SSID);
+  lastWiFiAttempt = millis();
+  startLocalCamera();
+  if (!cloudConfigured()) Serial.println("[AWS] Cloud upload disabled: configure API_URL and DEVICE_KEY in secrets.h");
   lastShot = millis();
 }
 
 void loop() {
+  connectWiFi();
+  cameraServer.handleClient();
   if (millis() - lastShot >= SNAPSHOT_INTERVAL_MS) {
     lastShot = millis();
     takeAndUploadSnapshot();
   }
-  delay(50);
+  delay(2);
 }
