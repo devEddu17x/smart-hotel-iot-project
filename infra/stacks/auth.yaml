@@ -37,6 +37,8 @@ Resources:
     UpdateReplacePolicy: Delete
     Properties:
       UserPoolName: !Sub 'smart-hotel-users-${Environment}'
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
       UsernameAttributes:
         - email
       AutoVerifiedAttributes:
@@ -58,6 +60,14 @@ Resources:
       UserPoolTags:
         Environment: !Ref Environment
         Project: smart-hotel-iot
+
+  AdminGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: admin
+      Description: Building administrators with full management access
+      Precedence: 1
+      UserPoolId: !Ref UserPool
 
   PreTokenGenerationPermission:
     Type: AWS::Lambda::Permission

@@ -61,6 +61,8 @@
 #include <ESP32Servo.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <HTTPClient.h>
+#include <Preferences.h>
 // AWS IoT (code in aws_iot.ino). Included here too so the prototypes Arduino
 // generates for that tab compile.
 #include <WiFiClientSecure.h>
@@ -139,19 +141,34 @@ const char *ap_pass = "12345678";
 #define SERVO_PUERTA_ABIERTA 90
 
 // ============================================================================
-// 3. ESTRUCTURA Y BASE DE DATOS DE RESIDENTES (WHITELIST RFID)
+// 3. DYNAMIC RFID DATABASE (SYNCED FROM AWS IOT SHADOW + PERSISTED IN NVS)
 // ============================================================================
-struct UsuarioAutorizado
+#define MAX_RFID_CARDS 40
+
+struct TarjetaRfid
 {
-  byte uid[4];
+  char uidHex[21];
+  char departmentId[12];
+  char ownerName[24];
+};
+
+TarjetaRfid rfidDb[MAX_RFID_CARDS];
+int rfidDbCount = 0;
+bool rfidDbSyncedFromCloud = false;
+Preferences rfidPrefs;
+
+struct UsuarioAutorizadoDefault
+{
+  const char *uidHex;
+  const char *departmentId;
   const char *nombre;
 };
 
-const UsuarioAutorizado RESIDENTES[] = {
-    {{0x80, 0xE7, 0xEC, 0xDB}, "Dpto. 1"},
-    {{0x52, 0xDA, 0x20, 0xF1}, "Dpto. 2"},
-    {{0x19, 0x12, 0x6B, 0x06}, "Dpto. 3"}};
-const int TOTAL_RESIDENTES = sizeof(RESIDENTES) / sizeof(RESIDENTES[0]);
+const UsuarioAutorizadoDefault RESIDENTES_FALLBACK[] = {
+    {"80E7ECDB", "201", "Dpto. 201"},
+    {"52DA20F1", "301", "Dpto. 301"},
+    {"19126B06", "401", "Dpto. 401"}};
+const int TOTAL_RESIDENTES_FALLBACK = sizeof(RESIDENTES_FALLBACK) / sizeof(RESIDENTES_FALLBACK[0]);
 
 // ============================================================================
 // 4. MÁQUINA DE ESTADOS FINITOS (FSM) DEL SISTEMA
@@ -263,7 +280,14 @@ void inicializarWiFi();
 void configurarServidorWeb();
 void inicializarAWS();
 void actualizarAWS(unsigned long ahora);
-void awsEventoRFID(const String &uid, int idxResidente, bool permitido);
+String awsGenerarEventId();
+void awsDispararCamaraEvento(const String &eventId, const String &eventTs);
+void awsEventoRFID(const String &uid, int idxResidente, bool permitido, const String &eventId);
+void awsEventoLocalLuz(int dpto, bool encender);
+void awsEventoLocalCochera(const char *accion, const String &eventId);
+void awsEventoLocalPuerta(const String &eventId);
+void inicializarBaseRfid();
+void guardarBaseRfidNvs();
 
 void actualizarSensorPuerta(unsigned long ahora);
 void actualizarRFID(unsigned long ahora);
@@ -316,6 +340,7 @@ void setup()
 
   inicializarPines();
   inicializarLCD();
+  inicializarBaseRfid();
   inicializarRFID();
   inicializarServo();
   inicializarStepper();
@@ -483,14 +508,17 @@ void actualizarRFID(unsigned long ahora)
   String uidStr = formatearUID(rfid.uid.uidByte, rfid.uid.size);
   int idx = buscarResidente(rfid.uid.uidByte, rfid.uid.size);
   ultimoUid = uidStr;
+  String eventId = awsGenerarEventId();
 
   if (idx >= 0)
   {
     // === TARJETA AUTORIZADA ===
-    ultimoResidente = RESIDENTES[idx].nombre;
+    ultimoResidente = String(rfidDb[idx].ownerName);
     Serial.print(F("[RFID] AUTORIZADO: "));
     Serial.print(ultimoResidente);
-    Serial.print(F(" | UID: "));
+    Serial.print(F(" (Dpto. "));
+    Serial.print(rfidDb[idx].departmentId);
+    Serial.print(F(") | UID: "));
     Serial.println(uidStr);
 
     accesoDenegadoActivo = false;
@@ -511,8 +539,9 @@ void actualizarRFID(unsigned long ahora)
     // 2. Abrir la puerta con el SERVOMOTOR (90°) por 3 segundos
     abrirPuertaServo();
 
-    // 3. Reportar acceso a AWS IoT (si hay conexión)
-    awsEventoRFID(uidStr, idx, true);
+    // 3. Disparar foto en ESP32-CAM y reportar acceso a AWS IoT
+    awsDispararCamaraEvento(eventId, "");
+    awsEventoRFID(uidStr, idx, true, eventId);
   }
   else
   {
@@ -527,8 +556,9 @@ void actualizarRFID(unsigned long ahora)
     // Tono de error en buzzer pasivo
     dispararBuzzer(BUZ_DESAPROBATORIO);
 
-    // Reportar intento denegado a AWS IoT (si hay conexión)
-    awsEventoRFID(uidStr, -1, false);
+    // Disparar foto de intento denegado y reportar a AWS IoT
+    awsDispararCamaraEvento(eventId, "");
+    awsEventoRFID(uidStr, -1, false, eventId);
   }
 
   rfid.PICC_HaltA();
@@ -910,13 +940,69 @@ void redirigirRaiz()
   server.send(303, "text/plain", "");
 }
 
+void inicializarBaseRfid()
+{
+  rfidPrefs.begin("rfid_db", true);
+  rfidDbSyncedFromCloud = rfidPrefs.getBool("synced", false);
+  int savedCount = rfidPrefs.getInt("count", 0);
+  if (rfidDbSyncedFromCloud)
+  {
+    rfidDbCount = min(savedCount, MAX_RFID_CARDS);
+    for (int i = 0; i < rfidDbCount; i++)
+    {
+      String u = rfidPrefs.getString(("u" + String(i)).c_str(), "");
+      String d = rfidPrefs.getString(("d" + String(i)).c_str(), "");
+      String n = rfidPrefs.getString(("n" + String(i)).c_str(), "");
+      u.toCharArray(rfidDb[i].uidHex, sizeof(rfidDb[i].uidHex));
+      d.toCharArray(rfidDb[i].departmentId, sizeof(rfidDb[i].departmentId));
+      n.toCharArray(rfidDb[i].ownerName, sizeof(rfidDb[i].ownerName));
+    }
+    Serial.printf("[RFID DB] Loaded %d synced cards from NVS.\n", rfidDbCount);
+  }
+  else
+  {
+    rfidDbCount = TOTAL_RESIDENTES_FALLBACK;
+    for (int i = 0; i < rfidDbCount; i++)
+    {
+      strncpy(rfidDb[i].uidHex, RESIDENTES_FALLBACK[i].uidHex, sizeof(rfidDb[i].uidHex) - 1);
+      strncpy(rfidDb[i].departmentId, RESIDENTES_FALLBACK[i].departmentId, sizeof(rfidDb[i].departmentId) - 1);
+      strncpy(rfidDb[i].ownerName, RESIDENTES_FALLBACK[i].nombre, sizeof(rfidDb[i].ownerName) - 1);
+    }
+    Serial.printf("[RFID DB] Using %d default fallback cards until cloud sync.\n", rfidDbCount);
+  }
+  rfidPrefs.end();
+}
+
+void guardarBaseRfidNvs()
+{
+  rfidPrefs.begin("rfid_db", false);
+  rfidPrefs.clear();
+  rfidPrefs.putBool("synced", true);
+  rfidPrefs.putInt("count", rfidDbCount);
+  for (int i = 0; i < rfidDbCount; i++)
+  {
+    rfidPrefs.putString(("u" + String(i)).c_str(), rfidDb[i].uidHex);
+    rfidPrefs.putString(("d" + String(i)).c_str(), rfidDb[i].departmentId);
+    rfidPrefs.putString(("n" + String(i)).c_str(), rfidDb[i].ownerName);
+  }
+  rfidPrefs.end();
+  rfidDbSyncedFromCloud = true;
+}
+
 int buscarResidente(byte *uid, byte uidSize)
 {
-  if (uidSize != 4)
-    return -1;
-  for (int i = 0; i < TOTAL_RESIDENTES; i++)
+  String hex = "";
+  for (byte i = 0; i < uidSize; i++)
   {
-    if (memcmp(uid, RESIDENTES[i].uid, 4) == 0)
+    if (uid[i] < 0x10)
+      hex += "0";
+    hex += String(uid[i], HEX);
+  }
+  hex.toUpperCase();
+
+  for (int i = 0; i < rfidDbCount; i++)
+  {
+    if (hex.equalsIgnoreCase(rfidDb[i].uidHex))
     {
       return i;
     }
@@ -975,53 +1061,67 @@ void configurarServidorWeb()
 void handleLuz1On()
 {
   setLuzDpto(1, true);
+  awsEventoLocalLuz(1, true);
   redirigirRaiz();
 }
 void handleLuz1Off()
 {
   setLuzDpto(1, false);
+  awsEventoLocalLuz(1, false);
   redirigirRaiz();
 }
 void handleLuz2On()
 {
   setLuzDpto(2, true);
+  awsEventoLocalLuz(2, true);
   redirigirRaiz();
 }
 void handleLuz2Off()
 {
   setLuzDpto(2, false);
+  awsEventoLocalLuz(2, false);
   redirigirRaiz();
 }
 void handleLuz3On()
 {
   setLuzDpto(3, true);
+  awsEventoLocalLuz(3, true);
   redirigirRaiz();
 }
 void handleLuz3Off()
 {
   setLuzDpto(3, false);
+  awsEventoLocalLuz(3, false);
   redirigirRaiz();
 }
 
 void handleCocheraAbrir()
 {
   iniciarAperturaCochera();
+  String eventId = awsGenerarEventId();
+  awsDispararCamaraEvento(eventId, "");
+  awsEventoLocalCochera("open", eventId);
   redirigirRaiz();
 }
 void handleCocheraCerrar()
 {
   iniciarCierreCochera();
+  awsEventoLocalCochera("close", awsGenerarEventId());
   redirigirRaiz();
 }
 void handleCocheraDetener()
 {
   detenerCochera();
+  awsEventoLocalCochera("stop", awsGenerarEventId());
   redirigirRaiz();
 }
 
 void handlePuertaAbrir()
 {
   abrirPuertaServo();
+  String eventId = awsGenerarEventId();
+  awsDispararCamaraEvento(eventId, "");
+  awsEventoLocalPuerta(eventId);
   redirigirRaiz();
 }
 void handleAlarmaReset()

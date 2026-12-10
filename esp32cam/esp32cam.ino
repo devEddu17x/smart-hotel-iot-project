@@ -33,6 +33,11 @@ WebServer cameraServer(80);
 bool networkAnnounced = false;
 unsigned long lastWiFiAttempt = 0;
 
+// On-demand event snapshot queue (triggered by main ESP32 over LAN)
+bool pendingEventShot = false;
+String pendingEventId = "";
+String pendingEventTs = "";
+
 // AI-Thinker ESP32-CAM pin map
 #define PWDN_GPIO_NUM     32
 #define RESET_GPIO_NUM    -1
@@ -115,6 +120,15 @@ photo.onload=()=>{status.textContent='Camera connected. Photo updated '+new Date
 photo.onerror=()=>{status.textContent='Capture failed. Retrying...';setTimeout(refresh,3000)};refresh();</script></html>)HTML");
   });
   cameraServer.on("/capture", HTTP_GET, captureLocal);
+  cameraServer.on("/trigger", HTTP_ANY, []() {
+    String eventId = cameraServer.hasArg("eventId") ? cameraServer.arg("eventId") : "";
+    String eventTs = cameraServer.hasArg("ts") ? cameraServer.arg("ts") : "";
+    pendingEventId = eventId;
+    pendingEventTs = eventTs;
+    pendingEventShot = true;
+    Serial.printf("[CAM] Event snapshot queued (eventId=%s)\n", eventId.c_str());
+    cameraServer.send(202, "application/json", "{\"queued\":true}");
+  });
   cameraServer.on("/health", HTTP_GET, []() {
     cameraServer.send(200, "application/json", "{\"device\":\"esp32cam\",\"cameraInitialized\":true}");
   });
@@ -159,7 +173,7 @@ String jsonString(const String& json, const String& field) {
   return v;
 }
 
-bool requestUploadUrl(String& uploadUrl, String& key) {
+bool requestUploadUrl(String& uploadUrl, String& key, const String& eventId = "", const String& eventTs = "") {
   WiFiClientSecure client;
   client.setCACert(AWS_ROOT_CERTS);
   HTTPClient http;
@@ -169,7 +183,15 @@ bool requestUploadUrl(String& uploadUrl, String& key) {
   if (!http.begin(client, url)) return false;
   http.addHeader("X-Device-Key", DEVICE_KEY);
   http.addHeader("Content-Type", "application/json");
-  int code = http.POST("{}");
+  String payload = "{}";
+  if (eventId.length() > 0) {
+    payload = "{\"eventId\":\"" + eventId + "\"";
+    if (eventTs.length() > 0) {
+      payload += ",\"eventTimestamp\":\"" + eventTs + "\"";
+    }
+    payload += "}";
+  }
+  int code = http.POST(payload);
   String body = http.getString();
   http.end();
   if (code != 200) {
@@ -220,7 +242,7 @@ bool uploadJpeg(const String& uploadUrl, uint8_t* buf, size_t len) {
   return code == 200;
 }
 
-void takeAndUploadSnapshot() {
+void takeAndUploadSnapshot(const String& eventId = "", const String& eventTs = "") {
   if (!cloudConfigured() || WiFi.status() != WL_CONNECTED) return;
   if (time(nullptr) < 1704067200) {
     Serial.println("[TIME] Waiting for network time before HTTPS upload");
@@ -238,7 +260,7 @@ void takeAndUploadSnapshot() {
   }
 
   String uploadUrl, key;
-  if (requestUploadUrl(uploadUrl, key)) {
+  if (requestUploadUrl(uploadUrl, key, eventId, eventTs)) {
     bool ok = uploadJpeg(uploadUrl, fb->buf, fb->len);
     Serial.printf("[SNAP] %s (%u bytes) -> %s\n", key.c_str(), fb->len, ok ? "OK" : "FAILED");
   }
@@ -269,7 +291,15 @@ void setup() {
 void loop() {
   connectWiFi();
   cameraServer.handleClient();
-  if (millis() - lastShot >= SNAPSHOT_INTERVAL_MS) {
+  if (pendingEventShot) {
+    pendingEventShot = false;
+    String eid = pendingEventId;
+    String ets = pendingEventTs;
+    pendingEventId = "";
+    pendingEventTs = "";
+    takeAndUploadSnapshot(eid, ets);
+    lastShot = millis();
+  } else if (millis() - lastShot >= SNAPSHOT_INTERVAL_MS) {
     lastShot = millis();
     takeAndUploadSnapshot();
   }

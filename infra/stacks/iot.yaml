@@ -1,5 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: AWS IoT Core Thing, MQTT Policy, and TopicRule to persist events in DynamoDB
+Transform: AWS::Serverless-2016-10-31
+Description: AWS IoT Core Thing, MQTT Policies, and Event Ingestion Lambda
 
 Parameters:
   Environment:
@@ -12,9 +13,27 @@ Parameters:
   EventsTableArn:
     Type: String
     Description: DynamoDB Events table ARN
+  RfidCardsTableName:
+    Type: String
+    Description: DynamoDB RFID cards table name
+  RfidCardsTableArn:
+    Type: String
+    Description: DynamoDB RFID cards table ARN
+  UsersTableName:
+    Type: String
+    Description: DynamoDB Users table name
+  UsersTableArn:
+    Type: String
+    Description: DynamoDB Users table ARN
+  KvsStreamName:
+    Type: String
+    Description: Kinesis Video Stream name for Raspberry Pi camera
   KvsStreamArn:
     Type: String
     Description: Kinesis Video Stream ARN for Raspberry Pi camera
+  SnapshotsBucketName:
+    Type: String
+    Description: S3 bucket name for event snapshots
 
 Resources:
   BuildingControllerThing:
@@ -76,25 +95,48 @@ Resources:
               - iot:Receive
             Resource: !Sub 'arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/building/${Environment}/*'
 
-  IoTRuleDynamoDBRole:
-    Type: AWS::IAM::Role
+  EventIngestFunction:
+    Type: AWS::Serverless::Function
     Properties:
-      AssumeRolePolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Allow
-            Principal:
-              Service: iot.amazonaws.com
-            Action: sts:AssumeRole
+      FunctionName: !Sub 'smart-hotel-event-ingest-${Environment}'
+      Runtime: python3.12
+      Handler: handler.handler
+      CodeUri: ../src/lambdas/event_ingest/
+      Timeout: 15
+      MemorySize: 256
+      Environment:
+        Variables:
+          EVENTS_TABLE_NAME: !Ref EventsTableName
+          RFID_CARDS_TABLE_NAME: !Ref RfidCardsTableName
+          USERS_TABLE_NAME: !Ref UsersTableName
+          KVS_STREAM_NAME: !Ref KvsStreamName
+          SNAPSHOTS_BUCKET_NAME: !Ref SnapshotsBucketName
       Policies:
-        - PolicyName: EventsTableWriteAccess
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Effect: Allow
-                Action:
-                  - dynamodb:PutItem
-                Resource: !Ref EventsTableArn
+        - DynamoDBWritePolicy:
+            TableName: !Ref EventsTableName
+        - DynamoDBReadPolicy:
+            TableName: !Ref RfidCardsTableName
+        - DynamoDBReadPolicy:
+            TableName: !Ref UsersTableName
+        - S3CrudPolicy:
+            BucketName: !Ref SnapshotsBucketName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - kinesisvideo:GetDataEndpoint
+                - kinesisvideo:GetImages
+              Resource: !Ref KvsStreamArn
+      Tags:
+        Environment: !Ref Environment
+        Project: smart-hotel-iot
+
+  EventIngestIoTPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref EventIngestFunction
+      Principal: iot.amazonaws.com
+      SourceArn: !GetAtt EventsToDynamoRule.Arn
 
   EventsToDynamoRule:
     Type: AWS::IoT::TopicRule
@@ -109,10 +151,8 @@ Resources:
           floor(timestamp() / 1000) + 2592000 AS ttl
           FROM 'building/${Environment}/events'
         Actions:
-          - DynamoDBv2:
-              PutItem:
-                TableName: !Ref EventsTableName
-              RoleArn: !GetAtt IoTRuleDynamoDBRole.Arn
+          - Lambda:
+              FunctionArn: !GetAtt EventIngestFunction.Arn
 
   RaspberryPiThing:
     Type: AWS::IoT::Thing
